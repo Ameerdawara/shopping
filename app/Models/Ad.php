@@ -11,5 +11,11 @@ class Ad extends Model
         'image',
         'description',
         'active',
+        'sort_order',
+        'settings',
+    ];
+
+    protected $casts = [
+        'settings' => 'array',
     ];
 }
