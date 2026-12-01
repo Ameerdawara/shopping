@@ -149,10 +149,19 @@ class ProductController extends Controller
             // المقاسات (اختياري)
             'sizes'                => 'sometimes|array|min:1',
             'sizes.*.size'         => 'required|string|max:50',
+
+            // مزامنة المقاسات: sync_sizes=1 تستبدل القائمة كاملة (حتى لو فارغة)
+            'sync_sizes'           => 'sometimes|boolean',
+
+            // إدارة الصور الحالية: حذف صور بالمعرّف + تغيير ألوانها (المفتاح = id الصورة)
+            'remove_image_ids'     => 'sometimes|array',
+            'remove_image_ids.*'   => 'integer',
+            'image_colors'         => 'sometimes|array',
+            'image_colors.*'       => 'nullable|string|max:50',
         ]);
 
         /* تحديث بيانات المنتج الأساسية */
-        $updatePayload = collect($data)->except(['images', 'sizes', 'category', 'category_id'])->toArray();
+        $updatePayload = collect($data)->except(['images', 'sizes', 'category', 'category_id', 'sync_sizes', 'remove_image_ids', 'image_colors'])->toArray();
 
         // نحدّث التصنيف فقط إذا تم إرساله فعلاً في الطلب، لتجنب مسحه بالخطأ عند تحديث حقول أخرى
         if (array_key_exists('category_id', $data) || array_key_exists('category', $data)) {
@@ -161,19 +170,55 @@ class ProductController extends Controller
             $updatePayload['category']    = $category?->name;
         }
 
-        $product->update($updatePayload);
+        // ----- يجب أن يبقى للمنتج صورة واحدة على الأقل بعد التعديل -----
+        $removeIds = collect($data['remove_image_ids'] ?? [])->map(fn ($id) => (int) $id)->unique()->values();
+        $removingCount = $removeIds->isEmpty()
+            ? 0
+            : $product->images()->whereIn('id', $removeIds)->count();
+        $remaining = $product->images()->count() - $removingCount + count($data['images'] ?? []);
 
-        /* تحديث المقاسات */
-        if (isset($data['sizes'])) {
-            $product->sizes()->delete();
-
-            foreach ($data['sizes'] as $size) {
-                $product->sizes()->create([
-                    'size' => $size['size'],
-                ]);
-            }
+        if ($remaining < 1) {
+            return response()->json([
+                'message' => 'يجب أن يحتفظ المنتج بصورة واحدة على الأقل',
+                'errors'  => ['images' => ['يجب أن يحتفظ المنتج بصورة واحدة على الأقل']],
+            ], 422);
         }
 
+        DB::transaction(function () use ($product, $updatePayload, $data, $removeIds, $request) {
+            $product->update($updatePayload);
+
+            /* المقاسات: استبدال كامل عند sync_sizes أو عند إرسال sizes (سلوك قديم) */
+            if ($request->boolean('sync_sizes') || array_key_exists('sizes', $data)) {
+                $product->sizes()->delete();
+
+                foreach ($data['sizes'] ?? [] as $size) {
+                    $product->sizes()->create([
+                        'size' => $size['size'],
+                    ]);
+                }
+            }
+
+            /* تغيير ألوان الصور الحالية (فقط صور هذا المنتج) */
+            foreach ($data['image_colors'] ?? [] as $imageId => $color) {
+                $product->images()->whereKey($imageId)->update(['color' => $color ?: null]);
+            }
+
+            /* حذف الصور المطلوبة من قاعدة البيانات. ملفات الصور تبقى على القرص عمداً
+               حتى لا تنكسر صور سجل الطلبات القديمة. */
+            if ($removeIds->isNotEmpty()) {
+                $product->images()->whereIn('id', $removeIds)->delete();
+            }
+
+            /* إضافة صور جديدة (اللون اختياري) */
+            foreach ($data['images'] ?? [] as $img) {
+                $path = ImageOptimizer::store($img['file'], 'products', 1280, 80);
+
+                $product->images()->create([
+                    'image' => $path,
+                    'color' => $img['color'] ?? null,
+                ]);
+            }
+        });
 
         return new ProductResource(
             $product->load(['images', 'sizes', 'category'])
