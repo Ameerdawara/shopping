@@ -78,7 +78,7 @@ class ProductController extends Controller
             // الصور + اللون
             'images'               => 'required|array|min:1',
             'images.*.file'        => 'required|image|mimes:jpg,jpeg,png,webp|max:10240',
-            'images.*.color'       => 'required|string|max:50',
+            'images.*.color'       => 'nullable|string|max:50',
 
             // المقاسات
             'sizes'                => 'nullable|array|min:1',
@@ -105,7 +105,7 @@ class ProductController extends Controller
 
             $product->images()->create([
                 'image' => $path,
-                'color' => $img['color'],
+                'color' => $img['color'] ?? null, // اللون اختياري
             ]);
         }
 
@@ -144,7 +144,7 @@ class ProductController extends Controller
             // الصور + اللون (اختياري)
             'images'               => 'sometimes|array|min:1',
             'images.*.file'        => 'required|image|mimes:jpg,jpeg,png,webp|max:10240',
-            'images.*.color'       => 'required|string|max:50',
+            'images.*.color'       => 'nullable|string|max:50',
 
             // المقاسات (اختياري)
             'sizes'                => 'sometimes|array|min:1',
